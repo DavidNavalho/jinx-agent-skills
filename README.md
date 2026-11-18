@@ -74,6 +74,8 @@ The repository also retains its earlier evaluated skills:
 Install the complete `skills/project-worktrees/` folder into the target repository's
 `.agents/skills/project-worktrees/` for repository-local Codex use. Preserve an existing
 installation; see the [installation and layout conventions](skills/project-worktrees/references/conventions.md).
+For interactive Pi in Herdr, the [optional same-pane handoff](skills/project-worktrees/references/pi-handoff.md)
+lets an agent fork its saved conversation into its own newly verified checkout.
 Then ask the local agent:
 
 > Use $project-worktrees to audit this repository and migrate it to the agreed main/ and

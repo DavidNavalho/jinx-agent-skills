@@ -1,6 +1,6 @@
 ---
 name: project-worktrees
-description: Audit, plan, migrate, and verify conventional Git repositories into a project container with main/ and worktrees/ using Worktrunk. Use when reorganizing scattered worktrees, adopting a consistent layout for concurrent coding agents, migrating a project without losing local changes, checking worktree health, or optionally adding bootstrap hooks. Target macOS with zsh and Homebrew; install per repository. Preserve branches, staged changes, untracked and ignored files; leave bare repositories and unusual Git layouts for a separate plan.
+description: Audit, plan, migrate, and verify conventional Git repositories into a project container with main/ and worktrees/ using Worktrunk. Use when reorganizing scattered worktrees, adopting a consistent layout for concurrent coding agents, migrating a project without losing local changes, checking worktree health, or handing the current interactive Pi agent its own new worktree in the same Herdr pane. Target macOS with zsh and Homebrew; install per repository. Preserve branches, staged changes, untracked and ignored files; leave bare repositories and unusual Git layouts for a separate plan.
 ---
 
 # Project Worktrees
@@ -36,6 +36,21 @@ container when the user selected another base directory.
 Read [conventions.md](references/conventions.md) for layout, installation, naming, and daily
 use; [migration.md](references/migration.md) before applying or recovering a move; and
 [worktrunk.md](references/worktrunk.md) for configuration and optional bootstrap.
+
+## Daily use: creating the current agent's checkout
+
+After an authorized `wt switch --create`, verify the linked root and exact branch
+with `git -C <target> rev-parse --show-toplevel` and `git -C <target> branch --show-current`.
+If this checkout is **for your own assignment** and the optional Pi tool
+`handoff_worktree` is available, call it with the verified absolute `target` and
+short `branch` as the last tool call. Tell the user which checkout will open and
+what to do next. In the fork, verify cwd and branch before editing; don't create
+another checkout or request another handoff.
+
+Do **not** hand off when provisioning for another agent, only auditing/migrating,
+or when ownership is unclear. If the tool is absent or rejects the request, report
+the manual fork command; do not kill Pi, inject keystrokes, or install integrations
+as a side effect. See [Pi/Herdr setup and recovery](references/pi-handoff.md).
 
 ## 1. Inspect the environment and repository
 
