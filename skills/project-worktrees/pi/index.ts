@@ -4,6 +4,8 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { Type } from 'typebox';
 import { check, prepare, targetForBranch } from './handoff.mjs';
 
+import { returnPlan } from './checkouts.mjs';
+
 type Job = ReturnType<typeof prepare>;
 
 export default function (pi: ExtensionAPI) {
@@ -13,7 +15,7 @@ export default function (pi: ExtensionAPI) {
 
   async function launch(job: Job, ctx: ExtensionContext) {
     const helper = fork(new URL('./relay.mjs', import.meta.url), [], {
-      detached: true, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      cwd: job.target, detached: true, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
     child = helper;
     try {
@@ -44,7 +46,39 @@ export default function (pi: ExtensionAPI) {
       signal?.throwIfAborted();
       check(!pending && !child, 'A handoff is already pending');
       pending = prepare(ctx, args);
-      return { content: [{ type: 'text', text: 'Handoff queued for the end of this response. Report the verified branch and next step, then stop. No more task work in the source session.' }], details: {} };
+      return { content: [{ type: 'text', text: 'Handoff queued for the end of this response. Report the verified branch and tell the owner to send “continue” once the fork opens; it does not start another turn automatically. Then stop.' }], details: {} };
+    },
+  });
+  async function prepareReturn(ctx: ExtensionContext, remove: boolean) {
+    const job = prepare(ctx, returnPlan(ctx.cwd, remove));
+    if (remove) check(await ctx.ui.confirm('Remove this checkout after returning?',
+      `${job.cwd}\nKeep branch ${job.removal.branch}. Confirm this checkout is yours and no other terminals, editors or services are using it.`), 'Return cancelled');
+    return job;
+  }
+  pi.registerTool({
+    name: 'return_worktree', label: 'Return this Pi session to the primary checkout',
+    description: 'On explicit request, return from this assigned linked checkout to its registered primary checkout. Keep the worktree by default. Request removal only if the owner explicitly asked for cleanup.',
+    promptGuidelines: ['Call return_worktree last when asked to return this session to the primary checkout. A push or merge is not a request for cleanup.'],
+    executionMode: 'sequential', exposure: 'model-only',
+    parameters: Type.Object({ remove: Type.Boolean({description:'False to keep the checkout; true requires separate cleanup authorization'}) }),
+    async execute(_id, args, signal, _update, ctx) {
+      signal?.throwIfAborted();
+      check(!pending && !child, 'A handoff is already pending');
+      const job = await prepareReturn(ctx, args.remove);
+      signal?.throwIfAborted();
+      pending = job;
+      return {content:[{type:'text', text:`Return queued to ${job.target}. Report it as pending, not completed, then stop.`}], details:{}};
+    },
+  });
+  pi.registerCommand('return-worktree', {
+    description: 'Return to the primary checkout: /return-worktree [--remove]',
+    async handler(args, ctx) {
+      try {
+        check(ctx.isIdle() && !pending && !child, 'Wait for the current turn to settle');
+        const arg = args.trim();
+        check(!arg || arg === '--remove', 'Usage: /return-worktree [--remove]');
+        await launch(await prepareReturn(ctx, arg === '--remove'), ctx);
+      } catch (error) { ctx.ui.notify(`Return stopped: ${String(error)}`, 'error'); }
     },
   });
   pi.registerCommand('handoff-worktree', {

@@ -1,16 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { accessSync, constants, realpathSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { absolute, check, checkTransfer } from './checkouts.mjs';
+export { absolute, check, checkTarget, targetForBranch } from './checkouts.mjs';
 import { basename, delimiter, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 // No shell for inspection. Don't print subprocess output (especially session metadata).
 function run(bin, args) {
   return execFileSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 2500 });
-}
-export function check(ok, why) { if (!ok) throw new Error(why); }
-export function absolute(s) {
-  check(typeof s === 'string' && isAbsolute(s) && !/[\x00-\x1f\x7f-\x9f]/u.test(s), 'Expected an absolute, single-line path');
-  return s;
 }
 export function quote(s) { return `'${absolute(s).replaceAll("'", "'\\''")}'`; }
 export function executable(name) {
@@ -19,24 +16,6 @@ export function executable(name) {
     try { accessSync(file, constants.X_OK); if (statSync(file).isFile()) return absolute(file); } catch { /* next */ }
   }
   throw new Error(`Missing executable: ${name}`);
-}
-function linkedEntries(cwd) {
-  return run('git', ['-C', cwd, 'worktree', 'list', '--porcelain', '-z']).split('\0\0').slice(1).map(r => r.split('\0'));
-}
-export function targetForBranch(cwd, branch) {
-  const matches = linkedEntries(cwd).filter(e => e.includes(`branch refs/heads/${branch}`) && !e.some(f => /^(locked|prunable)( |$)/.test(f)));
-  check(matches.length === 1 && matches[0][0].startsWith('worktree '), 'Not a unique registered, unlocked linked checkout on the requested branch');
-  return matches[0][0].slice('worktree '.length);
-}
-export function checkTarget(cwd, target, branch) {
-  const root = absolute(realpathSync(absolute(target)));
-  const git = (dir, ...args) => run('git', ['-C', dir, ...args]);
-  check(root !== realpathSync(git(cwd, 'rev-parse', '--show-toplevel').trimEnd()), 'Already in this checkout');
-  check(targetForBranch(cwd, branch) === root, 'Registered branch points to a different checkout');
-  check(realpathSync(git(root, 'rev-parse', '--show-toplevel').trimEnd()) === root && git(root, 'symbolic-ref', 'HEAD').trimEnd() === `refs/heads/${branch}`, 'Target checkout or branch changed');
-  const common = dir => realpathSync(git(dir, 'rev-parse', '--path-format=absolute', '--git-common-dir').trimEnd());
-  check(common(cwd) === common(root), 'Target repository changed');
-  return root;
 }
 export function paneReader(bin, pane) {
   return (command) => {
@@ -52,7 +31,7 @@ export function checkSource(job, read) {
   check(p.terminal_id === job.terminal && p.agent === 'pi' && p.agent_session?.value === job.session &&
     i.shell_pid === job.shell && i.foreground_process_group_id === job.pid && i.foreground_processes?.some(f => f.pid === job.pid), 'Source is not this interactive Pi in its original shell pane');
 }
-export function prepare(ctx, { target, branch }) {
+export function prepare(ctx, plan) {
   check(ctx.mode === 'tui' && process.env.HERDR_ENV === '1' && process.platform !== 'win32', 'Needs interactive Pi in a local Unix Herdr pane');
   // Do not silently drop ad hoc restrictions, tool flags, or alternate configuration.
   const args = process.argv.slice(2);
@@ -62,19 +41,42 @@ export function prepare(ctx, { target, branch }) {
   const pane = process.env.HERDR_PANE_ID, bin = absolute(process.env.HERDR_BIN_PATH);
   check(pane && process.env.HERDR_SOCKET_PATH, 'Missing Herdr caller identity');
   const read = paneReader(bin, pane);
-  const job = { cwd: ctx.cwd, target: checkTarget(ctx.cwd, target, branch), branch, session, pane, bin,
+  const route = { cwd: ctx.cwd, ...plan };
+  if (route.removal) check(![session, realpathSync(session)].some(p => p.startsWith(route.cwd + '/')), 'Saved session is inside source checkout');
+  const job = { ...route, target: checkTransfer(route), session, pane, bin,
     pi: executable('pi'), terminal: read('get').terminal_id, pid: process.pid, shell: process.ppid };
   check(job.terminal, 'Missing Herdr terminal identity');
   check(['zsh', 'bash'].includes(basename(run('ps', ['-p', String(job.shell), '-o', 'comm=']).trim()).replace(/^-/, '')), 'Expected Pi launched directly by an interactive zsh or bash shell');
   checkSource(job, read);
   return job;
 }
+// Read only a bounded prefix for the session header. Never log transcript data.
+function forkHeader(file) {
+  check(statSync(absolute(file)).isFile(), 'Not a saved fork');
+  const fd = openSync(file, 'r');
+  try {
+    const b = Buffer.alloc(16384);
+    const n = readSync(fd, b, 0, b.length, 0), end = b.subarray(0, n).indexOf(10);
+    check(end > 0, 'Missing fork header');
+    try { return JSON.parse(b.toString('utf8', 0, end)); } catch { throw new Error('Invalid fork header'); }
+  } finally { closeSync(fd); }
+}
+export function arrived(job, read) {
+  const p = read('get'), i = read('process-info');
+  check(p.terminal_id === job.terminal && i.shell_pid === job.shell, 'Original terminal or shell replaced');
+  const file = p.agent_session?.value;
+  if (p.agent !== 'pi' || p.foreground_cwd !== job.target || !file || file === job.session ||
+    !i.foreground_processes?.some(f => f.pid !== job.shell && f.pid !== job.pid && f.pid === i.foreground_process_group_id && f.cwd === job.target)) return false;
+  if (job.removal) check(![file, realpathSync(file)].some(p => p.startsWith(job.cwd + '/')), 'Fork is stored inside source checkout');
+  const header = forkHeader(file);
+  return header.type === 'session' && header.cwd === job.target && header.parentSession === job.session ? file : false;
+}
 export function relaunchCommand(job) {
   return `builtin cd -- ${quote(job.target)} && ${quote(job.pi)} --fork ${quote(job.session)}`;
 }
 export async function relay(job, { read = paneReader(job.bin, job.pane),
   gone = () => { try { process.kill(job.pid, 0); return false; } catch (e) { if (e.code === 'ESRCH') return true; throw e; } },
-  pause = () => delay(200), send = command => run(job.bin, ['pane', 'run', job.pane, command]), validate = () => checkTarget(job.cwd, job.target, job.branch) } = {}) {
+  pause = () => delay(200), send = command => run(job.bin, ['pane', 'run', job.pane, command]), validate = () => checkTransfer(job) } = {}) {
   for (let n = 0; n < 75; n++) {
     await pause();
     if (!gone()) continue;
