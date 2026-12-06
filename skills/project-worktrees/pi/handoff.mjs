@@ -9,7 +9,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 function run(bin, args) {
   return execFileSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 2500 });
 }
-export function quote(s) { return `'${absolute(s).replaceAll("'", "'\\''")}'`; }
+const resumePrompt = 'Verify that the checkout root and branch match the handoff. If they match, continue the assigned task here; otherwise stop. Do not create another checkout or hand off again.';
+const shellWord = s => `'${s.replaceAll("'", "'\\''")}'`;
+export function quote(s) { return shellWord(absolute(s)); }
 export function executable(name) {
   for (const dir of process.env.PATH.split(delimiter).filter(isAbsolute)) {
     const file = join(dir, name);
@@ -31,11 +33,17 @@ export function checkSource(job, read) {
   check(p.terminal_id === job.terminal && p.agent === 'pi' && p.agent_session?.value === job.session &&
     i.shell_pid === job.shell && i.foreground_process_group_id === job.pid && i.foreground_processes?.some(f => f.pid === job.pid), 'Source is not this interactive Pi in its original shell pane');
 }
+export function checkLaunchArgs(args) {
+  // Admit our own prompted fork for a later return, not arbitrary prompts or tool flags.
+  if (args.length === 4 && args[0] === '--fork' && args[2] === '--' && args[3] === resumePrompt) {
+    absolute(args[1]);
+    return;
+  }
+  check(!args.length || (args.length === 1 && ['-c','--continue','-r','--resume'].includes(args[0])) || (args.length === 2 && ['--fork','--session'].includes(args[0])), 'Custom Pi launch flags: use an explicit manual handoff');
+}
 export function prepare(ctx, plan) {
   check(ctx.mode === 'tui' && process.env.HERDR_ENV === '1' && process.platform !== 'win32', 'Needs interactive Pi in a local Unix Herdr pane');
-  // Do not silently drop ad hoc restrictions, tool flags, or alternate configuration.
-  const args = process.argv.slice(2);
-  check(!args.length || (args.length === 1 && ['-c','--continue','-r','--resume'].includes(args[0])) || (args.length === 2 && ['--fork','--session'].includes(args[0])), 'Custom Pi launch flags: use an explicit manual handoff');
+  checkLaunchArgs(process.argv.slice(2));
   const session = absolute(ctx.sessionManager.getSessionFile());
   check(statSync(session).isFile(), 'Needs a saved session');
   const pane = process.env.HERDR_PANE_ID, bin = absolute(process.env.HERDR_BIN_PATH);
@@ -72,7 +80,8 @@ export function arrived(job, read) {
   return header.type === 'session' && header.cwd === job.target && header.parentSession === job.session ? file : false;
 }
 export function relaunchCommand(job) {
-  return `builtin cd -- ${quote(job.target)} && ${quote(job.pi)} --fork ${quote(job.session)}`;
+  const command = `builtin cd -- ${quote(job.target)} && ${quote(job.pi)} --fork ${quote(job.session)}`;
+  return !job.returning && job.resumeAssignment === true ? `${command} -- ${shellWord(resumePrompt)}` : command;
 }
 export async function relay(job, { read = paneReader(job.bin, job.pane),
   gone = () => { try { process.kill(job.pid, 0); return false; } catch (e) { if (e.code === 'ESRCH') return true; throw e; } },

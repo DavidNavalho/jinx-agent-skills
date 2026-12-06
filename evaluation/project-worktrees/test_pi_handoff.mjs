@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkTarget, checkSource, prepare, relay, quote } from '../../skills/project-worktrees/pi/handoff.mjs';
+import { checkTarget, checkSource, checkLaunchArgs, prepare, relay, quote, relaunchCommand } from '../../skills/project-worktrees/pi/handoff.mjs';
 
 test('validate actual Git registration, branch and linked root', t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'pi-handoff-')));
@@ -47,6 +47,32 @@ test('one fork only after original Pi exits; checks shell again after Git valida
   await relay(job, options({gone: () => ++polls === 3, read:k => { reads++; return k==='get'?pane:shell; }, send:c=>sent.push(c)}));
   assert.equal(polls,3); assert.equal(reads,4);
   assert.deepEqual(sent,["builtin cd -- '/target' && '/bin/pi' --fork '/s'"]);
+});
+test('only an agent handoff supplies one prompt; the resulting Pi launch allows a return', t => {
+  const target = realpathSync(mkdtempSync(join(tmpdir(), "pi's checkout ")));
+  t.after(() => rmSync(target, {recursive:true, force:true}));
+  const pi = join(target, 'fake pi'), session = join(target, "parent's saved session");
+  writeFileSync(pi, '#!/bin/sh\nprintf "%s\\0" "$PWD" "$@"\n', {mode:0o700});
+  const launch = flags => {
+    const command = relaunchCommand({target, pi, session, ...flags});
+    const [cwd, ...args] = execFileSync('bash', ['-c', command], {encoding:'utf8'}).split('\0').slice(0,-1);
+    assert.equal(cwd, target);
+    checkLaunchArgs(args);
+    return args;
+  };
+  const idle = ['--fork', session];
+  assert.deepEqual(launch({}), idle); // Manual /handoff-worktree
+  assert.deepEqual(launch({returning:true}), idle);
+  assert.deepEqual(launch({returning:true, removal:{}, resumeAssignment:true}), idle);
+  const args = launch({resumeAssignment:true});
+  assert.deepEqual(args.slice(0,3), [...idle, '--']);
+  assert.equal(args.length, 4);
+  assert.match(args[3], /checkout root and branch.*continue the assigned task/i);
+  for (const other of [[...idle, '--', 'some other prompt'], [...args, 'extra'],
+    ['--session', session, '--', args[3]], ['--fork', 'relative', '--', args[3]],
+    ['--no-tools', ...args], [...idle, args[3]]]) {
+    assert.throws(() => checkLaunchArgs(other));
+  }
 });
 test('refuses changed terminal, foreground job, shell or target; no timeout retry', async () => {
   for (const override of [
