@@ -38,15 +38,15 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerTool({
     name: 'handoff_worktree', label: 'Hand off this Pi session to its worktree',
-    description: 'Fork the saved conversation into a verified linked checkout in this same Herdr pane after the current response. Only for this agent’s own assignment, not worktrees prepared for others.',
+    description: 'Fork the saved conversation into a verified linked checkout in this same Herdr pane and resume the assigned work automatically after this response. Only for this agent’s own assignment, not worktrees prepared for others.',
     promptGuidelines: ['After creating and verifying a worktree for your own assigned work, call handoff_worktree as your last tool call. Never call it when provisioning for someone else or when ownership is unclear.'],
     executionMode: 'sequential', exposure: 'model-only',
     parameters: Type.Object({ target: Type.String({ description: 'Absolute checkout root' }), branch: Type.String({ description: 'Exact short branch name' }) }),
     async execute(_id, args, signal, _update, ctx) {
       signal?.throwIfAborted();
       check(!pending && !child, 'A handoff is already pending');
-      pending = prepare(ctx, args);
-      return { content: [{ type: 'text', text: 'Handoff queued for the end of this response. Report the verified branch and tell the owner to send “continue” once the fork opens; it does not start another turn automatically. Then stop.' }], details: {} };
+      pending = prepare(ctx, { target: args.target, branch: args.branch, resumeAssignment: true });
+      return { content: [{ type: 'text', text: 'Handoff queued for the end of this response. Report the verified checkout and branch, and that work will resume there automatically. Then stop this turn.' }], details: {} };
     },
   });
   async function prepareReturn(ctx: ExtensionContext, remove: boolean) {

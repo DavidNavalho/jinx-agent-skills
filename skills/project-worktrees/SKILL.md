@@ -43,10 +43,10 @@ After an authorized `wt switch --create`, verify the linked root and exact branc
 with `git -C <target> rev-parse --show-toplevel` and `git -C <target> branch --show-current`.
 If this checkout is **for your own assignment** and the optional Pi tool
 `handoff_worktree` is available, call it with the verified absolute `target` and
-short `branch` as the last tool call. Tell the user which checkout will open and
-what to do next. In the fork, verify cwd and branch before editing; don't create
-another checkout or request another outbound handoff. The fork opens idle: tell
-its owner to send `continue` there to resume task work.
+short `branch` as the last tool call. Report the pending destination and branch;
+work resumes automatically in the fork without the owner typing `continue`.
+Verify cwd and branch against the handoff before editing; stop on a mismatch.
+Don't create another checkout or request another outbound handoff.
 
 On an explicit request to return, call `return_worktree` last (or the owner can
 run `/return-worktree`). This returns to the **registered primary checkout** and
